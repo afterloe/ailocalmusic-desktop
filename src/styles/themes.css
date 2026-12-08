@@ -1,0 +1,77 @@
+/* Skin palettes ported from the HarmonyOS app's MusicSkin. */
+:root,
+:root[data-skin='teal'] {
+  --skin-accent: #0e8c7d;
+  --skin-bright: #4fc3b0;
+  --skin-tint: #e7f5f1;
+  --skin-tint-dark: #1b2e2a;
+  --skin-page-1: #eaf6f2;
+  --skin-page-2: #f3f8f6;
+  --skin-page-dark-1: #0e1715;
+  --skin-page-dark-2: #12201d;
+  --skin-hero-top: #073530;
+  --skin-hero-mid: #0c7a6e;
+  --skin-vinyl-1: #041f1c;
+  --skin-vinyl-2: #0d4a43;
+  --skin-vinyl-3: #031715;
+  --skin-play-a: #1fa694;
+  --skin-play-b: #096a5f;
+  --skin-shadow: rgba(14, 140, 125, 0.28);
+}
+
+:root[data-skin='ink'] {
+  --skin-accent: #2c4a72;
+  --skin-bright: #5c82b4;
+  --skin-tint: #e8eef6;
+  --skin-tint-dark: #1b2a3e;
+  --skin-page-1: #edf2f8;
+  --skin-page-2: #f7f9fc;
+  --skin-page-dark-1: #0b1420;
+  --skin-page-dark-2: #101c2b;
+  --skin-hero-top: #0b1a2e;
+  --skin-hero-mid: #24466f;
+  --skin-vinyl-1: #071522;
+  --skin-vinyl-2: #17345a;
+  --skin-vinyl-3: #04101c;
+  --skin-play-a: #3f6fa8;
+  --skin-play-b: #1c3a5e;
+  --skin-shadow: rgba(44, 74, 114, 0.3);
+}
+
+:root[data-skin='sienna'] {
+  --skin-accent: #8a5a2b;
+  --skin-bright: #b9895a;
+  --skin-tint: #f5ede3;
+  --skin-tint-dark: #2a2118;
+  --skin-page-1: #f8f3eb;
+  --skin-page-2: #fbf8f3;
+  --skin-page-dark-1: #17110b;
+  --skin-page-dark-2: #1f170f;
+  --skin-hero-top: #3a2412;
+  --skin-hero-mid: #6e4a26;
+  --skin-vinyl-1: #1a0f06;
+  --skin-vinyl-2: #4a2f17;
+  --skin-vinyl-3: #120a04;
+  --skin-play-a: #a9743f;
+  --skin-play-b: #6b4522;
+  --skin-shadow: rgba(138, 90, 43, 0.3);
+}
+
+:root[data-skin='crimson'] {
+  --skin-accent: #b03a46;
+  --skin-bright: #d7747d;
+  --skin-tint: #f8eaec;
+  --skin-tint-dark: #2e1a1d;
+  --skin-page-1: #faf0f1;
+  --skin-page-2: #fcf7f8;
+  --skin-page-dark-1: #1a0d10;
+  --skin-page-dark-2: #221115;
+  --skin-hero-top: #3a1119;
+  --skin-hero-mid: #8a2c38;
+  --skin-vinyl-1: #1a070b;
+  --skin-vinyl-2: #4a1820;
+  --skin-vinyl-3: #120407;
+  --skin-play-a: #c4525e;
+  --skin-play-b: #7c2733;
+  --skin-shadow: rgba(176, 58, 70, 0.3);
+}
