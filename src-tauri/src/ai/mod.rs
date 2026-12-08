@@ -1,0 +1,360 @@
+pub mod client;
+pub mod keys;
+mod local;
+pub mod model;
+mod parse;
+mod prompt;
+
+pub use keys::SecretStore;
+pub use model::{AiEvent, AiLibraryExport, AiOptions, AiRecommendationResult, AiSettingsView};
+
+use crate::db::Db;
+use crate::error::AppError;
+use crate::models::{SongDto, SongSort};
+use crate::settings::AiConfig;
+use std::collections::{HashMap, HashSet};
+use tauri::ipc::Channel;
+
+pub async fn generate(
+    db: &Db,
+    config: &AiConfig,
+    api_key: Option<String>,
+    options: &AiOptions,
+    on_event: &Channel<AiEvent>,
+) -> Result<AiRecommendationResult, AppError> {
+    let count = options.normalized_count();
+    let all_songs = db.query_songs("", SongSort::Title)?;
+    if all_songs.is_empty() {
+        return Err(AppError::new(
+            "ai_empty",
+            "本地曲库为空，先在曲库中扫描歌曲",
+        ));
+    }
+    let recent = db.recent_play_counts(7)?;
+    let top_artists = db.top_artists(8)?;
+    let catalog = apply_exclusions(db, all_songs, options, &recent, count)?;
+    if catalog.is_empty() {
+        return Err(AppError::new(
+            "ai_empty",
+            "排除后没有可推荐的歌曲，请调整排除的歌单",
+        ));
+    }
+
+    let Some(api_key) = api_key.filter(|key| !key.trim().is_empty()) else {
+        let notice = "未配置 DeepSeek API Key，已使用本机智能推荐";
+        let result = finish(
+            db,
+            local::recommend(&catalog, &recent, &top_artists, count, notice, now_ms()),
+        )?;
+        let _ = on_event.send(AiEvent::Status {
+            message: notice.to_string(),
+        });
+        let _ = on_event.send(AiEvent::Done {
+            result: result.clone(),
+        });
+        return Ok(result);
+    };
+
+    let system_prompt = prompt::build_system_prompt(count, &options.theme, &config.custom_prompt);
+    let user_prompt = prompt::build_user_message(&catalog);
+    let _ = on_event.send(AiEvent::Status {
+        message: "正在把完整曲库交给 DeepSeek…".to_string(),
+    });
+
+    let remote = client::complete(
+        &config.base_url,
+        &config.model,
+        &api_key,
+        &system_prompt,
+        &user_prompt,
+        on_event,
+    )
+    .await;
+
+    let outcome = match remote {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let notice = if error.code == "ai_stall" {
+                "DeepSeek 10 秒无响应，已使用本机智能推荐".to_string()
+            } else if error.code == "ai_network" {
+                "AI 网络不可用，已使用本机智能推荐".to_string()
+            } else if error.code == "ai_http" {
+                format!("AI 接口返回异常，已使用本机智能推荐（{}）", error.message)
+            } else {
+                "AI 推荐暂时不可用，已使用本机智能推荐".to_string()
+            };
+            log::warn!("DeepSeek failed, using local fallback: {error}");
+            let result = finish(
+                db,
+                local::recommend(&catalog, &recent, &top_artists, count, &notice, now_ms()),
+            )?;
+            let _ = on_event.send(AiEvent::Status {
+                message: notice.clone(),
+            });
+            let _ = on_event.send(AiEvent::Done {
+                result: result.clone(),
+            });
+            return Ok(result);
+        }
+    };
+
+    let Some(value) = parse::extract_json_value(&outcome.content) else {
+        let notice = "DeepSeek 返回格式无法解析，已使用本机智能推荐";
+        let result = finish(
+            db,
+            local::recommend(&catalog, &recent, &top_artists, count, notice, now_ms()),
+        )?;
+        let _ = on_event.send(AiEvent::Status {
+            message: notice.to_string(),
+        });
+        let _ = on_event.send(AiEvent::Done {
+            result: result.clone(),
+        });
+        return Ok(result);
+    };
+
+    let mut parsed = parse::resolve_payload(&value, &catalog, Some(count));
+    if parsed.items.is_empty() {
+        let notice = "DeepSeek 没有返回可用的本地歌曲，已使用本机智能推荐";
+        let result = finish(
+            db,
+            local::recommend(&catalog, &recent, &top_artists, count, notice, now_ms()),
+        )?;
+        let _ = on_event.send(AiEvent::Status {
+            message: notice.to_string(),
+        });
+        let _ = on_event.send(AiEvent::Done {
+            result: result.clone(),
+        });
+        return Ok(result);
+    }
+    if parsed.summary.trim().is_empty() {
+        parsed.summary = "为你推荐以下歌曲".to_string();
+    }
+    if parsed.provider.trim().is_empty() {
+        parsed.provider = "DeepSeek".to_string();
+    }
+
+    let prompt_tokens = if outcome.prompt_tokens > 0 {
+        outcome.prompt_tokens
+    } else {
+        (system_prompt.chars().count() + user_prompt.chars().count()) as i64 / 2
+    };
+    let completion_tokens = if outcome.completion_tokens > 0 {
+        outcome.completion_tokens
+    } else {
+        (outcome.content.chars().count() + outcome.reasoning.chars().count()) as i64 / 2
+    };
+    let total_tokens = if outcome.total_tokens > 0 {
+        outcome.total_tokens
+    } else {
+        prompt_tokens + completion_tokens
+    };
+    let result = finish(
+        db,
+        AiRecommendationResult {
+            summary: parsed.summary,
+            provider: parsed.provider,
+            model: config.model.clone(),
+            items: parsed.items,
+            reasoning: outcome.reasoning,
+            from_local: false,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            updated_at: now_ms(),
+        },
+    )?;
+    let _ = on_event.send(AiEvent::Done {
+        result: result.clone(),
+    });
+    Ok(result)
+}
+
+pub fn last_result(db: &Db) -> Result<Option<AiRecommendationResult>, AppError> {
+    let Some(payload) = db.load_recommendation_payload()? else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_str::<AiRecommendationResult>(&payload).ok())
+}
+
+pub fn import_external(db: &Db, text: &str) -> Result<AiRecommendationResult, AppError> {
+    let songs = db.query_songs("", SongSort::Title)?;
+    if songs.is_empty() {
+        return Err(AppError::new("ai_empty", "本地曲库为空"));
+    }
+    let value = parse::extract_json_value(text)
+        .ok_or_else(|| AppError::new("ai_parse", "没有找到可导入的 JSON"))?;
+    let parsed = parse::resolve_payload(&value, &songs, None);
+    if parsed.items.is_empty() {
+        return Err(AppError::new("ai_parse", "没有匹配到本地歌曲"));
+    }
+    let result = finish(
+        db,
+        AiRecommendationResult {
+            summary: if parsed.summary.trim().is_empty() {
+                "来自外部大模型的推荐".to_string()
+            } else {
+                parsed.summary
+            },
+            provider: if parsed.provider.trim().is_empty() {
+                "外部模型".to_string()
+            } else {
+                parsed.provider
+            },
+            model: "外部导入".to_string(),
+            items: parsed.items,
+            reasoning: String::new(),
+            from_local: false,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            updated_at: now_ms(),
+        },
+    )?;
+    Ok(result)
+}
+
+pub fn build_library_export(
+    db: &Db,
+    options: &AiOptions,
+    config: &AiConfig,
+) -> Result<AiLibraryExport, AppError> {
+    let all_songs = db.query_songs("", SongSort::Title)?;
+    let excluded = playlist_exclusions(db, &options.exclude_playlist_ids)?;
+    let songs: Vec<SongDto> = all_songs
+        .into_iter()
+        .filter(|song| !excluded.contains(&song.id))
+        .collect();
+    let count = options.normalized_count().min(songs.len().max(1));
+    Ok(AiLibraryExport {
+        library_text: prompt::build_library_text(&songs),
+        prompt: prompt::build_system_prompt(count, &options.theme, &config.custom_prompt),
+        count,
+    })
+}
+
+pub fn save_library_file(
+    db: &Db,
+    options: &AiOptions,
+    config: &AiConfig,
+    path: &str,
+) -> Result<(), AppError> {
+    let export = build_library_export(db, options, config)?;
+    std::fs::write(path, export.library_text)?;
+    Ok(())
+}
+
+fn finish(db: &Db, result: AiRecommendationResult) -> Result<AiRecommendationResult, AppError> {
+    let payload = serde_json::to_string(&result)
+        .map_err(|error| AppError::new("ai_parse", error.to_string()))?;
+    db.save_recommendation(
+        &payload,
+        &result.provider,
+        result.prompt_tokens,
+        result.completion_tokens,
+        result.total_tokens,
+    )?;
+    Ok(result)
+}
+
+fn playlist_exclusions(db: &Db, playlist_ids: &[i64]) -> Result<HashSet<i64>, AppError> {
+    let mut excluded = HashSet::new();
+    for playlist_id in playlist_ids {
+        for song_id in db.playlist_song_ids(*playlist_id)? {
+            excluded.insert(song_id);
+        }
+    }
+    Ok(excluded)
+}
+
+fn apply_exclusions(
+    db: &Db,
+    songs: Vec<SongDto>,
+    options: &AiOptions,
+    recent: &HashMap<i64, i64>,
+    count: usize,
+) -> Result<Vec<SongDto>, AppError> {
+    let excluded = playlist_exclusions(db, &options.exclude_playlist_ids)?;
+    let mut catalog: Vec<SongDto> = songs
+        .into_iter()
+        .filter(|song| !excluded.contains(&song.id))
+        .collect();
+
+    if let Ok(Some(payload)) = db.load_recommendation_payload() {
+        if let Some(value) = parse::extract_json_value(&payload) {
+            let last = parse::resolve_payload(&value, &catalog, None);
+            let last_ids: HashSet<i64> = last.items.iter().map(|item| item.song_id).collect();
+            if !last_ids.is_empty()
+                && catalog
+                    .iter()
+                    .filter(|song| !last_ids.contains(&song.id))
+                    .count()
+                    >= count
+            {
+                catalog.retain(|song| !last_ids.contains(&song.id));
+            }
+        }
+    }
+
+    let recent_ids: HashSet<i64> = recent
+        .iter()
+        .filter(|(_, played)| **played >= 2)
+        .map(|(song_id, _)| *song_id)
+        .collect();
+    if !recent_ids.is_empty()
+        && catalog
+            .iter()
+            .filter(|song| !recent_ids.contains(&song.id))
+            .count()
+            >= count
+    {
+        catalog.retain(|song| !recent_ids.contains(&song.id));
+    }
+    Ok(catalog)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(id: i64, title: &str, artist: &str) -> SongDto {
+        SongDto {
+            id,
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: String::new(),
+            duration_ms: 1000,
+            favorite: false,
+            play_count: 0,
+        }
+    }
+
+    #[test]
+    fn local_fallback_respects_count_and_artist_cap() {
+        let songs = vec![
+            song(1, "A", "X"),
+            song(2, "B", "X"),
+            song(3, "C", "X"),
+            song(4, "D", "Y"),
+            song(5, "E", "Y"),
+        ];
+        let result = local::recommend(&songs, &HashMap::new(), &["X".to_string()], 4, "test", 1);
+        assert_eq!(result.items.len(), 4);
+        assert_eq!(
+            result
+                .items
+                .iter()
+                .filter(|item| item.artist == "X")
+                .count(),
+            2
+        );
+    }
+}

@@ -1,0 +1,48 @@
+# dependencies
+node_modules
+
+# build output
+dist
+dist-ssr
+src-tauri/target
+src-tauri/gen
+
+# local data / logs
+.tmp
+*.local
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# env
+.env
+.env.*
+!.env.example
+
+# signing material / secrets
+/.tauri/
+src-tauri/.tauri/
+*.p12
+*.pfx
+*.pem
+*.key
+*.sig
+latest.json
+
+# release binaries (use GitHub Releases)
+release/artifacts/*.exe
+release/artifacts/*.zip
+release/artifacts/*.msi
+release/artifacts/*.nsis.zip
+
+# editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
