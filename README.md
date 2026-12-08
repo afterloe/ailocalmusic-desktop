@@ -2,7 +2,7 @@
 
 AI 本地音乐播放器的 Windows/Linux 桌面版，使用 **Rust + Tauri 2 + React/TypeScript** 重做。个人使用版本，不受应用商店 AI 合规限制，保留完整 AI 推荐核心。
 
-项目总览：[`ailocalmusic`](../ailocalmusic) · HarmonyOS 客户端：[`ailocalmusic-harmony`](../ailocalmusic-harmony)
+项目总览：[`ailocalmusic`](https://github.com/afterloe/ailocalmusic) · HarmonyOS 客户端：[`ailocalmusic-harmony`](https://github.com/afterloe/ailocalmusic-harmony)
 
 ## 截图
 
@@ -172,5 +172,5 @@ public/disc_cover.png
 
 ## 相关仓库
 
-- 项目总览与截图：[`ailocalmusic`](../ailocalmusic)
-- HarmonyOS 客户端：[`ailocalmusic-harmony`](../ailocalmusic-harmony)
+- 项目总览与截图：[`ailocalmusic`](https://github.com/afterloe/ailocalmusic)
+- HarmonyOS 客户端：[`ailocalmusic-harmony`](https://github.com/afterloe/ailocalmusic-harmony)
