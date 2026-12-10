@@ -26,7 +26,20 @@ pub fn recommend(
         .filter(|song| !top.contains(&song.artist.trim().to_lowercase()))
         .collect();
     let mut rng = rand::rng();
-    familiar.shuffle(&mut rng);
+    // 常听歌手里优先收藏、少播、近期没怎么听过的冷门歌，避免兜底结果只是播放最多的一批歌
+    let mut scored: Vec<(f64, &SongDto)> = familiar
+        .into_iter()
+        .map(|song| {
+            let played = recent.get(&song.id).copied().unwrap_or(0);
+            let mut score = if song.favorite { 10.0 } else { 0.0 };
+            score -= song.play_count.min(60) as f64 * 0.35;
+            score -= played as f64 * 6.0;
+            score += rand::random::<f64>() * 4.0;
+            (score, song)
+        })
+        .collect();
+    scored.sort_by(|left, right| right.0.total_cmp(&left.0));
+    familiar = scored.into_iter().map(|(_, song)| song).collect();
     fresh.shuffle(&mut rng);
 
     let familiar_target = (target / 2).max(1);
@@ -91,6 +104,7 @@ pub fn recommend(
         summary: notice.to_string(),
         provider: "本机智能".to_string(),
         model: "本机引擎（离线）".to_string(),
+        tags: Vec::new(),
         items,
         reasoning: String::new(),
         from_local: true,

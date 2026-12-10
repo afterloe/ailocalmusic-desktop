@@ -4,10 +4,15 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tauri::ipc::Channel;
 
-const STALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// 首包等待：连接、服务端排队和大曲库预填充都可能超过十几秒
+const FIRST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(45);
+/// 流式开始后，相邻数据块的最大间隔
+const STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(300);
 const NON_STREAM_TIMEOUT: Duration = Duration::from_secs(180);
+/// 口味标签这类小请求的总超时
+const QUIET_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Debug, Default)]
 pub struct RemoteOutcome {
@@ -189,17 +194,24 @@ async fn complete_stream(
     send_status(on_event, "已连接，等待模型输出…");
     let mut buffer: Vec<u8> = Vec::new();
     let mut state = StreamState::default();
+    let mut received_data = false;
 
     loop {
-        match tokio::time::timeout(STALL_TIMEOUT, response.chunk()).await {
+        let wait = if received_data {
+            STREAM_STALL_TIMEOUT
+        } else {
+            FIRST_RESPONSE_TIMEOUT
+        };
+        match tokio::time::timeout(wait, response.chunk()).await {
             Err(_) => {
                 return Err(AppError::new(
                     "ai_stall",
-                    "DeepSeek 10 秒无响应，已切换为本机推荐",
+                    "DeepSeek 长时间无响应，已切换为本机推荐",
                 ));
             }
             Ok(Ok(None)) => break,
             Ok(Ok(Some(chunk))) => {
+                received_data = true;
                 buffer.extend_from_slice(&chunk);
                 process_sse_buffer(&mut buffer, &mut state, on_event)?;
                 if state.done {
@@ -503,6 +515,87 @@ async fn complete_non_stream(
         total: outcome.total_tokens,
     });
     Ok(outcome)
+}
+
+/// 小请求（口味标签）：非流式、关闭 thinking，JSON 模式失败时自动降级重试
+pub async fn complete_quiet(
+    base_url: &str,
+    model: &str,
+    api_key: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<RemoteOutcome, AppError> {
+    match complete_quiet_once(base_url, model, api_key, system_prompt, user_prompt, true).await {
+        Ok(outcome) => Ok(outcome),
+        Err(error) if is_retriable_body(&error) => {
+            complete_quiet_once(base_url, model, api_key, system_prompt, user_prompt, false).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn complete_quiet_once(
+    base_url: &str,
+    model: &str,
+    api_key: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    json_mode: bool,
+) -> Result<RemoteOutcome, AppError> {
+    let client = http_client()?;
+    let mut body = json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ],
+        "temperature": 0.3,
+        "max_tokens": 512,
+        "stream": false,
+        "thinking": { "type": "disabled" }
+    });
+    if json_mode {
+        body["response_format"] = json!({ "type": "json_object" });
+    }
+    let response = send_headers(
+        client
+            .post(chat_url(base_url))
+            .timeout(QUIET_TIMEOUT)
+            .json(&body),
+        api_key,
+        false,
+    )
+    .send()
+    .await
+    .map_err(|error| AppError::new("ai_network", format!("DeepSeek 请求失败：{error}")))?;
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(status_error(status, &text));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| AppError::new("ai_parse", format!("解析响应失败：{error}")))?;
+    let choice = value
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .ok_or_else(|| AppError::new("ai_parse", "响应中没有 choices"))?;
+    let message = choice.get("message").unwrap_or(&Value::Null);
+    let content = message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let reasoning = message
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(RemoteOutcome {
+        content,
+        reasoning,
+        ..RemoteOutcome::default()
+    })
 }
 
 pub async fn test_connection(

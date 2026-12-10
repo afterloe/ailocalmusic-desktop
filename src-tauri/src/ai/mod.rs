@@ -6,7 +6,9 @@ mod parse;
 mod prompt;
 
 pub use keys::SecretStore;
-pub use model::{AiEvent, AiLibraryExport, AiOptions, AiRecommendationResult, AiSettingsView};
+pub use model::{
+    AiEvent, AiLibraryExport, AiOptions, AiRecommendationResult, AiSettingsView, AiTasteTagsView,
+};
 
 use crate::db::Db;
 use crate::error::AppError;
@@ -55,10 +57,10 @@ pub async fn generate(
         return Ok(result);
     };
 
-    let system_prompt = prompt::build_system_prompt(count, &options.theme, &config.custom_prompt);
-    let user_prompt = prompt::build_user_message(&catalog);
+    let system_prompt = prompt::build_system_prompt(&catalog);
+    let user_prompt = prompt::build_user_message(count, &options.theme, &config.custom_prompt);
     let _ = on_event.send(AiEvent::Status {
-        message: "正在把完整曲库交给 DeepSeek…".to_string(),
+        message: "正在连接 DeepSeek…".to_string(),
     });
 
     let remote = client::complete(
@@ -75,7 +77,7 @@ pub async fn generate(
         Ok(outcome) => outcome,
         Err(error) => {
             let notice = if error.code == "ai_stall" {
-                "DeepSeek 10 秒无响应，已使用本机智能推荐".to_string()
+                "DeepSeek 长时间无响应，已使用本机智能推荐".to_string()
             } else if error.code == "ai_network" {
                 "AI 网络不可用，已使用本机智能推荐".to_string()
             } else if error.code == "ai_http" {
@@ -156,6 +158,7 @@ pub async fn generate(
             summary: parsed.summary,
             provider: parsed.provider,
             model: config.model.clone(),
+            tags: parsed.tags,
             items: parsed.items,
             reasoning: outcome.reasoning,
             from_local: false,
@@ -203,6 +206,7 @@ pub fn import_external(db: &Db, text: &str) -> Result<AiRecommendationResult, Ap
                 parsed.provider
             },
             model: "外部导入".to_string(),
+            tags: parsed.tags,
             items: parsed.items,
             reasoning: String::new(),
             from_local: false,
@@ -221,15 +225,19 @@ pub fn build_library_export(
     config: &AiConfig,
 ) -> Result<AiLibraryExport, AppError> {
     let all_songs = db.query_songs("", SongSort::Title)?;
-    let excluded = playlist_exclusions(db, &options.exclude_playlist_ids)?;
-    let songs: Vec<SongDto> = all_songs
-        .into_iter()
-        .filter(|song| !excluded.contains(&song.id))
-        .collect();
-    let count = options.normalized_count().min(songs.len().max(1));
+    let recent = db.recent_play_counts(7)?;
+    let target = options.normalized_count();
+    let songs = apply_exclusions(db, all_songs, options, &recent, target)?;
+    if songs.is_empty() {
+        return Err(AppError::new(
+            "ai_empty",
+            "排除后没有可推荐的歌曲，请调整排除的歌单",
+        ));
+    }
+    let count = target.min(songs.len());
     Ok(AiLibraryExport {
         library_text: prompt::build_library_text(&songs),
-        prompt: prompt::build_system_prompt(count, &options.theme, &config.custom_prompt),
+        prompt: prompt::build_export_prompt(count, &options.theme, &config.custom_prompt),
         count,
     })
 }
@@ -297,19 +305,28 @@ fn apply_exclusions(
         }
     }
 
-    let recent_ids: HashSet<i64> = recent
+    // 近 7 天听过的歌尽量直接从附件剔除；数量不足时先放宽为「听过 2 次以上才剔除」，
+    // 再不够就保留全部，保证仍能推荐出目标数量。
+    let recent_any: HashSet<i64> = recent.keys().copied().collect();
+    let fresh_remaining = catalog
+        .iter()
+        .filter(|song| !recent_any.contains(&song.id))
+        .count();
+    if !recent_any.is_empty() && fresh_remaining >= count {
+        catalog.retain(|song| !recent_any.contains(&song.id));
+        return Ok(catalog);
+    }
+    let recent_hot: HashSet<i64> = recent
         .iter()
         .filter(|(_, played)| **played >= 2)
         .map(|(song_id, _)| *song_id)
         .collect();
-    if !recent_ids.is_empty()
-        && catalog
-            .iter()
-            .filter(|song| !recent_ids.contains(&song.id))
-            .count()
-            >= count
-    {
-        catalog.retain(|song| !recent_ids.contains(&song.id));
+    let hot_remaining = catalog
+        .iter()
+        .filter(|song| !recent_hot.contains(&song.id))
+        .count();
+    if !recent_hot.is_empty() && hot_remaining >= count {
+        catalog.retain(|song| !recent_hot.contains(&song.id));
     }
     Ok(catalog)
 }

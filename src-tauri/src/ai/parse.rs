@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 pub struct ParsedRecommendation {
     pub summary: String,
     pub provider: String,
+    pub tags: Vec<String>,
     pub items: Vec<crate::ai::model::AiItem>,
 }
 
@@ -75,6 +76,7 @@ pub fn resolve_payload(
         .unwrap_or("DeepSeek")
         .trim()
         .to_string();
+    let tags = parse_tags(value);
     let raw_items = items_from_value(value);
     let mut items = Vec::new();
     let mut seen = HashSet::new();
@@ -145,8 +147,61 @@ pub fn resolve_payload(
     ParsedRecommendation {
         summary,
         provider,
+        tags,
         items,
     }
+}
+
+/// 清洗模型返回的听歌口味标签：去空、截断、去重，最多 6 个
+fn parse_tags(value: &Value) -> Vec<String> {
+    let Some(array) = value.get("tags").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    sanitize_tags(array)
+}
+
+fn sanitize_tags(array: &[Value]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut tags = Vec::new();
+    for item in array {
+        let Some(raw) = item.as_str() else {
+            continue;
+        };
+        let mut tag = raw.trim().to_string();
+        if tag.is_empty() {
+            continue;
+        }
+        if tag.chars().count() > 12 {
+            tag = tag.chars().take(12).collect();
+        }
+        if seen.insert(tag.clone()) {
+            tags.push(tag);
+        }
+        if tags.len() >= 6 {
+            break;
+        }
+    }
+    tags
+}
+
+/// 解析独立的口味标签请求（{"tags":[...]}），兼容代码块与前后解释文字
+pub fn extract_tags(text: &str) -> Vec<String> {
+    let trimmed = strip_fences(text);
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed.trim()) {
+        if value.get("tags").is_some() {
+            return parse_tags(&value);
+        }
+        if let Some(array) = value.as_array() {
+            return sanitize_tags(array);
+        }
+    }
+    let stream = serde_json::Deserializer::from_str(&trimmed).into_iter::<Value>();
+    for value in stream.flatten() {
+        if value.get("tags").is_some() {
+            return parse_tags(&value);
+        }
+    }
+    Vec::new()
 }
 
 fn items_from_value(value: &Value) -> Vec<Value> {
@@ -307,5 +362,20 @@ mod tests {
             Some(2),
         );
         assert_eq!(filled.items.len(), 2);
+    }
+
+    #[test]
+    fn parses_and_sanitizes_tags() {
+        let catalog = vec![song(1, "淘汰", "陈奕迅")];
+        let value: Value = serde_json::from_str(
+            r#"{"tags":["华语流行","","华语流行","这是一个超过十二个字的标签名用于测试截断","民谣"],"items":[{"id":1}]}"#,
+        )
+        .expect("json");
+        let parsed = resolve_payload(&value, &catalog, None);
+        assert_eq!(parsed.tags[0], "华语流行");
+        assert_eq!(parsed.tags.len(), 3);
+        assert!(parsed.tags.iter().all(|tag| tag.chars().count() <= 12));
+        let extracted = extract_tags(&value.to_string());
+        assert_eq!(extracted, parsed.tags);
     }
 }

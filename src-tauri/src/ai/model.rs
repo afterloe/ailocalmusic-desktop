@@ -16,6 +16,9 @@ pub struct AiRecommendationResult {
     pub summary: String,
     pub provider: String,
     pub model: String,
+    /// AI 顺带总结的听歌口味标签；旧版本持久化数据没有该字段时默认为空
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub items: Vec<AiItem>,
     pub reasoning: String,
     pub from_local: bool,
@@ -86,4 +89,11 @@ pub struct AiLibraryExport {
     pub library_text: String,
     pub prompt: String,
     pub count: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTasteTagsView {
+    pub tags: Vec<String>,
+    pub updated_at: i64,
 }
