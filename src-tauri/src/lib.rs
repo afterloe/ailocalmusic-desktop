@@ -125,6 +125,7 @@ pub fn run() {
             commands::ai::ai_clear_api_key,
             commands::ai::ai_test_connection,
             commands::ai::ai_generate,
+            commands::ai::ai_taste_tags,
             commands::ai::ai_last_result,
             commands::ai::ai_import_external_text,
             commands::ai::ai_import_external_file,

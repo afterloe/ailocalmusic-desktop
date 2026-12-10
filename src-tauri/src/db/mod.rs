@@ -507,6 +507,20 @@ impl Db {
         })
     }
 
+    /// 最近一条播放时间（毫秒），用于判断口味标签是否过期
+    pub fn latest_played_at(&self) -> Result<i64, AppError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| AppError::db("database lock poisoned"))?;
+        let value = connection.query_row(
+            "SELECT COALESCE(MAX(played_at), 0) FROM play_history",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(value)
+    }
+
     pub fn purge_history(&self, days: i64) -> Result<usize, AppError> {
         let cutoff = now_ms() - days.max(1) * 86_400_000;
         let connection = self

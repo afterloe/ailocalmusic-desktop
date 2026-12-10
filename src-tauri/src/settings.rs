@@ -14,6 +14,12 @@ pub struct SettingsData {
     #[serde(default)]
     pub ai_custom_prompt: String,
     #[serde(default)]
+    pub ai_taste_tags: Vec<String>,
+    #[serde(default)]
+    pub ai_taste_tags_sig: String,
+    #[serde(default)]
+    pub ai_taste_tags_at: i64,
+    #[serde(default)]
     pub eq_enabled: bool,
     #[serde(default = "default_eq_bands")]
     pub eq_bands: Vec<f32>,
@@ -32,6 +38,9 @@ impl Default for SettingsData {
             ai_base_url: default_base_url(),
             ai_model: default_model(),
             ai_custom_prompt: String::new(),
+            ai_taste_tags: Vec::new(),
+            ai_taste_tags_sig: String::new(),
+            ai_taste_tags_at: 0,
             eq_enabled: false,
             eq_bands: default_eq_bands(),
             close_to_tray: false,
@@ -218,6 +227,51 @@ impl SettingsStore {
             self.save_locked(&data)?;
         }
         Ok(self.eq_config())
+    }
+
+    /// 已缓存的 AI 口味标签及历史签名/生成时间
+    pub fn taste_tags_state(&self) -> (Vec<String>, String, i64) {
+        self.data
+            .lock()
+            .map(|data| {
+                (
+                    data.ai_taste_tags.clone(),
+                    data.ai_taste_tags_sig.clone(),
+                    data.ai_taste_tags_at,
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_taste_tags(
+        &self,
+        tags: Vec<String>,
+        signature: String,
+        at: i64,
+    ) -> Result<(), AppError> {
+        {
+            let mut data = self
+                .data
+                .lock()
+                .map_err(|_| AppError::new("settings", "settings lock poisoned"))?;
+            data.ai_taste_tags = tags;
+            data.ai_taste_tags_sig = signature;
+            data.ai_taste_tags_at = at;
+            self.save_locked(&data)?;
+        }
+        Ok(())
+    }
+
+    pub fn touch_taste_tags_at(&self, at: i64) -> Result<(), AppError> {
+        {
+            let mut data = self
+                .data
+                .lock()
+                .map_err(|_| AppError::new("settings", "settings lock poisoned"))?;
+            data.ai_taste_tags_at = at;
+            self.save_locked(&data)?;
+        }
+        Ok(())
     }
 
     pub fn update_ai_config(

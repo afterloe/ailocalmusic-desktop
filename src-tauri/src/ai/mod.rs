@@ -331,6 +331,81 @@ fn apply_exclusions(
     Ok(catalog)
 }
 
+/// 根据最近 7 天听歌历史单独生成 3~6 个口味标签（不发送完整曲库，token 消耗很小）
+pub async fn generate_taste_tags(
+    db: &Db,
+    config: &AiConfig,
+    api_key: &str,
+) -> Result<Vec<String>, AppError> {
+    let entries = db.history_entries(1000)?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let overview = db.history_overview()?;
+    let top_artists = db.top_artists(6)?;
+    let history_text = build_history_text(&entries, &top_artists, overview.total_plays);
+    let system_prompt = [
+        "你是一名音乐口味分析助手。根据用户最近 7 天的听歌数据，总结其听歌口味。",
+        "【规则】",
+        "1) 输出 3~6 个简短中文标签，每个 2~6 个字，如曲风、语种、年代、情绪、场景偏好；",
+        "2) 不要输出歌名或歌手名，不要输出含义重复的标签；",
+        "3) 只输出 JSON，不要输出 Markdown、代码块或任何多余文字：",
+        "{\"tags\":[\"标签1\",\"标签2\",\"标签3\"]}",
+    ]
+    .join("\n");
+    let user_prompt = format!("【最近听歌数据】\n{history_text}");
+    let outcome = client::complete_quiet(
+        &config.base_url,
+        &config.model,
+        api_key,
+        &system_prompt,
+        &user_prompt,
+    )
+    .await?;
+    Ok(parse::extract_tags(&outcome.content))
+}
+
+fn build_history_text(
+    entries: &[crate::models::HistoryEntryDto],
+    top_artists: &[String],
+    total_plays: i64,
+) -> String {
+    let mut counts: HashMap<i64, (String, String, i64)> = HashMap::new();
+    for entry in entries {
+        let item = counts
+            .entry(entry.song_id)
+            .or_insert_with(|| (entry.title.clone(), entry.artist.clone(), 0));
+        item.2 += 1;
+    }
+    let mut summary: Vec<(String, String, i64)> = counts.into_values().collect();
+    summary.sort_by_key(|item| std::cmp::Reverse(item.2));
+    let mut lines = vec![
+        format!("总播放次数：{total_plays}"),
+        format!(
+            "常听歌手：{}",
+            if top_artists.is_empty() {
+                "暂无".to_string()
+            } else {
+                top_artists.join(" ")
+            }
+        ),
+        "近 7 天播放次数（次数越多代表最近听得越多）：".to_string(),
+    ];
+    for (title, artist, count) in summary.iter().take(80) {
+        lines.push(format!(
+            "- {} - {} ×{}",
+            title,
+            if artist.trim().is_empty() {
+                "未知艺术家"
+            } else {
+                artist
+            },
+            count
+        ));
+    }
+    lines.join("\n")
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
