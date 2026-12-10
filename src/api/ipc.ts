@@ -5,6 +5,7 @@ import type {
   AiOptions,
   AiRecommendationResult,
   AiSettingsView,
+  AiTasteTagsView,
   AppInfo,
   AppSettingsView,
   EqSettingsDto,
@@ -438,6 +439,13 @@ export async function aiLastResult(): Promise<AiRecommendationResult | null> {
     return null
   }
   return invoke<AiRecommendationResult | null>('ai_last_result')
+}
+
+export async function aiTasteTags(): Promise<AiTasteTagsView> {
+  if (!isTauri) {
+    return { tags: [], updatedAt: 0 }
+  }
+  return invoke<AiTasteTagsView>('ai_taste_tags')
 }
 
 export async function aiImportExternalText(

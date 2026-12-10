@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { open } from '@tauri-apps/plugin-dialog'
 import { relaunch } from '@tauri-apps/plugin-process'
 import {
@@ -6,6 +6,7 @@ import {
   aiSetApiKey,
   aiSettingsGet,
   aiSettingsUpdate,
+  aiTasteTags,
   aiTestConnection,
   appSettingsGet,
   appSettingsUpdate,
@@ -17,7 +18,7 @@ import {
   updateCheck,
   updateInstall,
 } from '../api/ipc'
-import { onUpdateProgress } from '../api/events'
+import { onHistoryChanged, onUpdateProgress } from '../api/events'
 import type {
   AiSettingsView,
   AppInfo,
@@ -72,6 +73,7 @@ export function SettingsPage() {
   const [aiKey, setAiKey] = useState('')
   const [aiSaving, setAiSaving] = useState(false)
   const [aiTesting, setAiTesting] = useState(false)
+  const [tasteTags, setTasteTags] = useState<string[]>([])
   const [eqEnabled, setEqEnabled] = useState(false)
   const [eqBands, setEqBands] = useState<number[]>([0, 0, 0, 0, 0])
   const [eqPreset, setEqPreset] = useState('off')
@@ -144,6 +146,39 @@ export function SettingsPage() {
     return () => unlisten?.()
   }, [])
 
+  const refreshTasteTags = useCallback(async (): Promise<void> => {
+    try {
+      const view = await aiTasteTags()
+      setTasteTags(view.tags)
+    } catch {
+      // 标签生成失败时保留已有显示
+    }
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    const refresh = async (): Promise<void> => {
+      if (alive) {
+        await refreshTasteTags()
+      }
+    }
+    void refresh()
+    let unlisten: (() => void) | undefined
+    void onHistoryChanged(() => {
+      void refresh()
+    }).then((cleanup) => {
+      if (alive) {
+        unlisten = cleanup
+      } else {
+        cleanup()
+      }
+    })
+    return () => {
+      alive = false
+      unlisten?.()
+    }
+  }, [refreshTasteTags])
+
   const saveAiConfig = async (): Promise<void> => {
     setAiSaving(true)
     try {
@@ -154,6 +189,7 @@ export function SettingsPage() {
       }
       setAiConfig(next)
       showToast('AI 配置已保存')
+      void refreshTasteTags()
     } catch (reason) {
       showToast(formatAppError(reason), 'error')
     } finally {
@@ -171,6 +207,7 @@ export function SettingsPage() {
       }
       const message = await aiTestConnection()
       showToast(message)
+      void refreshTasteTags()
     } catch (reason) {
       showToast(formatAppError(reason), 'error')
     } finally {
@@ -388,6 +425,29 @@ export function SettingsPage() {
       />
 
       <div className="settings-grid">
+        <section className="card settings-card">
+          <div className="settings-card-head">
+            <Icon name="sparkle" size={18} />
+            <div>
+              <h2>AI 口味标签</h2>
+              <p>根据最近 7 天听歌历史自动生成</p>
+            </div>
+          </div>
+          <div className="recommend-tags">
+            {tasteTags.length > 0 ? (
+              tasteTags.map((tag) => (
+                <span className="chip" key={tag}>
+                  {tag}
+                </span>
+              ))
+            ) : (
+              <span className="ai-settings-hint">
+                暂无标签；播放一些歌曲并配置 DeepSeek Key 后自动生成。
+              </span>
+            )}
+          </div>
+        </section>
+
         <section className="card settings-card">
           <div className="settings-card-head">
             <Icon name="sparkle" size={18} />
