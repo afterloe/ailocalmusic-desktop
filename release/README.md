@@ -1,5 +1,7 @@
 # AILocalMusic Desktop 0.1.0 — Windows 本地发布包
 
+> 本文件描述 0.1.0 构建产物；v1.0.3 发布说明见 [RELEASE_NOTES_v1.0.3.md](RELEASE_NOTES_v1.0.3.md)。
+
 个人使用的 Windows x64 便携版；不是应用商店提交包。
 
 ## 产物

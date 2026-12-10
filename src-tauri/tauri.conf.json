@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "AILocalMusic",
-  "version": "0.1.0",
+  "version": "1.0.3",
   "identifier": "cn.afterloe.ailocalmusic",
   "build": {
     "frontendDist": "../dist",
