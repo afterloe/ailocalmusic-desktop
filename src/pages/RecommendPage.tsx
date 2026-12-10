@@ -182,8 +182,8 @@ export function RecommendPage() {
         <div className="recommend-copy">
           <h2>让 AI 从你的曲库里挑歌</h2>
           <p>
-            发送完整本地曲库给 DeepSeek，按主题、数量和排除歌单生成推荐；
-            网络异常或 10 秒无数据时自动使用本机推荐。
+            自动剔除近 7 天听过的歌后交给 DeepSeek，按主题、数量和排除歌单生成推荐；
+            首包超时或流式中断时自动使用本机推荐。
           </p>
           <div className="recommend-tags">
             <span className="chip">{count} 首</span>
@@ -251,6 +251,15 @@ export function RecommendPage() {
               <span className="ai-result-count">共 {result.items.length} 首</span>
             </div>
             <p className="ai-result-summary">{result.summary}</p>
+            {result.tags.length > 0 ? (
+              <div className="recommend-tags">
+                {result.tags.map((tag) => (
+                  <span className="chip" key={tag}>
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            ) : null}
             <div className="ai-result-meta">
               {result.promptTokens > 0 ? (
                 <span>输入 {result.promptTokens}</span>
@@ -318,7 +327,7 @@ export function RecommendPage() {
           <EmptyState
             icon="sparkle"
             title="还没有推荐结果"
-            description="点击「生成推荐」让 DeepSeek 从完整本地曲库挑选，或导入其他大模型生成的歌单。"
+            description="点击「生成推荐」让 DeepSeek 从近 7 天未听过的本地曲库挑选，或导入其他大模型生成的歌单。"
           >
             <button
               type="button"

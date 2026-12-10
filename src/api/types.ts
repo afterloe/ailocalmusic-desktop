@@ -118,6 +118,7 @@ export interface AiRecommendationResult {
   summary: string
   provider: string
   model: string
+  tags: string[]
   items: AiItem[]
   reasoning: string
   fromLocal: boolean
@@ -146,6 +147,11 @@ export interface AiSettingsView {
   customPrompt: string
   hasKey: boolean
   keyringAvailable: boolean
+}
+
+export interface AiTasteTagsView {
+  tags: string[]
+  updatedAt: number
 }
 
 export interface AiLibraryExport {
