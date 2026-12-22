@@ -73,7 +73,7 @@ export function AiImportDialog({
         return
       }
       await aiSaveLibrary(options, path)
-      setStatus('曲库 TXT 已保存，可把文件作为附件发给外部模型。')
+      setStatus('曲库文件已保存，去外部模型聊天里用附件选择它')
     } catch (reason) {
       setError(formatAppError(reason))
     }
@@ -86,7 +86,7 @@ export function AiImportDialog({
     setError('')
     try {
       await writeText(exportData.prompt)
-      setStatus('提示词已复制。')
+      setStatus('提示词已复制，请和曲库附件一起发送')
     } catch (reason) {
       setError(formatAppError(reason))
     }
@@ -140,9 +140,7 @@ export function AiImportDialog({
         <div className="picker-head">
           <div>
             <h2 className="dialog-title">导入外部推荐</h2>
-            <p className="dialog-copy">
-              把其他大模型生成的歌单导入 AI 推荐；只匹配本地曲库中已有的歌曲。
-            </p>
+            <p className="dialog-copy">导入其他 AI 生成的歌单</p>
           </div>
           <button type="button" className="icon-btn" aria-label="关闭" onClick={onCancel}>
             <Icon name="close" size={18} />
@@ -163,7 +161,7 @@ export function AiImportDialog({
               保存曲库TXT
             </button>
           </div>
-          <p>保存后，在外部模型聊天里用附件选择该文件。</p>
+          <p>保存后在外部 AI 对话中作为附件发送</p>
         </div>
 
         <div className="ai-import-step">
@@ -187,7 +185,6 @@ export function AiImportDialog({
               复制提示词
             </button>
           </div>
-          <p>提示词会要求模型读取附件曲库，并且只输出可导入的 JSON。</p>
           {promptExpanded && exportData ? (
             <pre className="ai-prompt-preview">{exportData.prompt}</pre>
           ) : null}

@@ -14,8 +14,51 @@ use crate::db::Db;
 use crate::error::AppError;
 use crate::models::{SongDto, SongSort};
 use crate::settings::AiConfig;
-use std::collections::{HashMap, HashSet};
+use model::AiItem;
+use std::collections::{HashMap, HashSet, VecDeque};
 use tauri::ipc::Channel;
+
+/// 按歌手轮转混排：先按歌手分组，再逐轮从每个歌手取一首。
+/// 在满足「同歌手最多 2 首」的前提下，避免同一歌手的歌连续出现。
+pub fn spread_by_artist(items: Vec<AiItem>) -> Vec<AiItem> {
+    if items.len() <= 2 {
+        return items;
+    }
+    let total = items.len();
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, VecDeque<AiItem>> = HashMap::new();
+    for item in items {
+        let key = if item.artist.trim().is_empty() {
+            "未知".to_string()
+        } else {
+            item.artist.clone()
+        };
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push_back(item);
+    }
+    let mut result = Vec::with_capacity(total);
+    if order.len() <= 1 {
+        if let Some(group) = groups.into_values().next() {
+            result.extend(group);
+        }
+        return result;
+    }
+    let mut progressed = true;
+    while progressed && result.len() < total {
+        progressed = false;
+        for key in &order {
+            if let Some(group) = groups.get_mut(key) {
+                if let Some(item) = group.pop_front() {
+                    result.push(item);
+                    progressed = true;
+                }
+            }
+        }
+    }
+    result
+}
 
 pub async fn generate(
     db: &Db,
@@ -100,6 +143,29 @@ pub async fn generate(
         }
     };
 
+    let prompt_tokens = if outcome.prompt_tokens > 0 {
+        outcome.prompt_tokens
+    } else {
+        (system_prompt.chars().count() + user_prompt.chars().count()) as i64 / 2
+    };
+    let completion_tokens = if outcome.completion_tokens > 0 {
+        outcome.completion_tokens
+    } else {
+        (outcome.content.chars().count() + outcome.reasoning.chars().count()) as i64 / 2
+    };
+    let total_tokens = if outcome.total_tokens > 0 {
+        outcome.total_tokens
+    } else {
+        prompt_tokens + completion_tokens
+    };
+    // 请求已经发出并拿到结果：无论后续解析是否成功都记一笔 token 消耗
+    let _ = db.add_token_usage(
+        &config.model,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+    );
+
     let Some(value) = parse::extract_json_value(&outcome.content) else {
         let notice = "DeepSeek 返回格式无法解析，已使用本机智能推荐";
         let result = finish(
@@ -136,22 +202,8 @@ pub async fn generate(
     if parsed.provider.trim().is_empty() {
         parsed.provider = "DeepSeek".to_string();
     }
+    parsed.items = spread_by_artist(parsed.items);
 
-    let prompt_tokens = if outcome.prompt_tokens > 0 {
-        outcome.prompt_tokens
-    } else {
-        (system_prompt.chars().count() + user_prompt.chars().count()) as i64 / 2
-    };
-    let completion_tokens = if outcome.completion_tokens > 0 {
-        outcome.completion_tokens
-    } else {
-        (outcome.content.chars().count() + outcome.reasoning.chars().count()) as i64 / 2
-    };
-    let total_tokens = if outcome.total_tokens > 0 {
-        outcome.total_tokens
-    } else {
-        prompt_tokens + completion_tokens
-    };
     let result = finish(
         db,
         AiRecommendationResult {
@@ -188,10 +240,11 @@ pub fn import_external(db: &Db, text: &str) -> Result<AiRecommendationResult, Ap
     }
     let value = parse::extract_json_value(text)
         .ok_or_else(|| AppError::new("ai_parse", "没有找到可导入的 JSON"))?;
-    let parsed = parse::resolve_payload(&value, &songs, None);
+    let mut parsed = parse::resolve_payload(&value, &songs, None);
     if parsed.items.is_empty() {
         return Err(AppError::new("ai_parse", "没有匹配到本地歌曲"));
     }
+    parsed.items = spread_by_artist(parsed.items);
     let result = finish(
         db,
         AiRecommendationResult {
@@ -362,6 +415,12 @@ pub async fn generate_taste_tags(
         &user_prompt,
     )
     .await?;
+    let _ = db.add_token_usage(
+        &config.model,
+        outcome.prompt_tokens,
+        outcome.completion_tokens,
+        outcome.total_tokens,
+    );
     Ok(parse::extract_tags(&outcome.content))
 }
 
@@ -427,6 +486,31 @@ mod tests {
             favorite: false,
             play_count: 0,
         }
+    }
+
+    #[test]
+    fn spreads_items_across_artists() {
+        let item = |id: i64, artist: &str| AiItem {
+            song_id: id,
+            title: format!("song-{id}"),
+            artist: artist.to_string(),
+            reason: String::new(),
+            duration_ms: 1000,
+        };
+        let items = vec![
+            item(1, "A"),
+            item(2, "A"),
+            item(3, "A"),
+            item(4, "B"),
+            item(5, "C"),
+        ];
+        let spread = spread_by_artist(items);
+        assert_eq!(spread.len(), 5);
+        let artists: Vec<&str> = spread.iter().map(|item| item.artist.as_str()).collect();
+        assert_eq!(artists, vec!["A", "B", "C", "A", "A"]);
+        assert_eq!(spread[0].song_id, 1);
+        assert_eq!(spread[1].song_id, 4);
+        assert_eq!(spread[2].song_id, 5);
     }
 
     #[test]

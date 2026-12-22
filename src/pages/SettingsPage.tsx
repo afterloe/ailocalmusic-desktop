@@ -3,11 +3,14 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { relaunch } from '@tauri-apps/plugin-process'
 import {
   aiClearApiKey,
+  aiLastResult,
+  aiListModels,
   aiSetApiKey,
   aiSettingsGet,
   aiSettingsUpdate,
   aiTasteTags,
   aiTestConnection,
+  aiTokenUsage,
   appSettingsGet,
   appSettingsUpdate,
   getAppInfo,
@@ -24,6 +27,7 @@ import type {
   AppInfo,
   AppSettingsView,
   ThemeMode,
+  TokenUsageDay,
   UpdateCheckDto,
   UpdateProgressPayload,
 } from '../api/types'
@@ -53,6 +57,65 @@ const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: 'dark', label: '深色' },
 ]
 
+const DEFAULT_AI_MODEL = 'deepseek-flash'
+const TOKEN_CHART_DAYS = 7
+
+function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate(),
+  ).padStart(2, '0')}`
+}
+
+function chartStartDate(): Date {
+  const today = new Date()
+  return new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - (TOKEN_CHART_DAYS - 1),
+  )
+}
+
+/** 取最近 7 天（含今天）的本地日期，接口没返回的日期按 0 补齐 */
+function buildTokenDays(rows: TokenUsageDay[]): TokenUsageDay[] {
+  const start = chartStartDate()
+  const byDay = new Map(rows.map((row) => [row.day, row]))
+  const days: TokenUsageDay[] = []
+  for (let i = 0; i < TOKEN_CHART_DAYS; i++) {
+    const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
+    const key = dayKey(date)
+    const hit = byDay.get(key)
+    days.push(
+      hit
+        ? { ...hit, day: key }
+        : { day: key, promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+    )
+  }
+  return days
+}
+
+function tokenCountLabel(value: number): string {
+  if (value <= 0) {
+    return ''
+  }
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1)}M`
+  }
+  if (value >= 10_000) {
+    return `${(value / 1000).toFixed(0)}k`
+  }
+  if (value >= 1000) {
+    return `${(value / 1000).toFixed(1)}k`
+  }
+  return String(value)
+}
+
+function tokenDayLabel(day: string, index: number): string {
+  if (index === TOKEN_CHART_DAYS - 1) {
+    return '今天'
+  }
+  return day.length >= 10 ? day.slice(5) : day
+}
+
 export function SettingsPage() {
   const skin = useSettingsStore((state) => state.skin)
   const setSkin = useSettingsStore((state) => state.setSkin)
@@ -68,11 +131,21 @@ export function SettingsPage() {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const [aiConfig, setAiConfig] = useState<AiSettingsView | null>(null)
   const [aiBaseUrl, setAiBaseUrl] = useState('https://api.deepseek.com')
-  const [aiModel, setAiModel] = useState('deepseek-flash')
+  const [aiModel, setAiModel] = useState(DEFAULT_AI_MODEL)
   const [aiCustomPrompt, setAiCustomPrompt] = useState('')
   const [aiKey, setAiKey] = useState('')
   const [aiSaving, setAiSaving] = useState(false)
   const [aiTesting, setAiTesting] = useState(false)
+  const [modelCustom, setModelCustom] = useState(false)
+  const [customModel, setCustomModel] = useState('')
+  /** 接口实时查询到的可用模型（GET /models），不写死 */
+  const [availableModels, setAvailableModels] = useState<string[]>([])
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsError, setModelsError] = useState('')
+  const [tokenDays, setTokenDays] = useState<TokenUsageDay[]>(() => buildTokenDays([]))
+  const [usageTotal, setUsageTotal] = useState(0)
+  const [usagePrompt, setUsagePrompt] = useState(0)
+  const [usageCompletion, setUsageCompletion] = useState(0)
   const [tasteTags, setTasteTags] = useState<string[]>([])
   const [eqEnabled, setEqEnabled] = useState(false)
   const [eqBands, setEqBands] = useState<number[]>([0, 0, 0, 0, 0])
@@ -88,6 +161,65 @@ export function SettingsPage() {
   const [updateProgress, setUpdateProgress] =
     useState<UpdateProgressPayload | null>(null)
 
+  /** 从接口拉取可用模型列表；模型会迭代，不在客户端写死，失败时回退到已保存模型 + 自定义输入 */
+  const loadModels = async (savedModel?: string): Promise<void> => {
+    if (modelsLoading) {
+      return
+    }
+    const current = savedModel ?? aiModel
+    setModelsLoading(true)
+    setModelsError('')
+    try {
+      const models = await aiListModels()
+      setAvailableModels(models)
+      if (models.length === 0) {
+        setModelsError('接口未返回可用模型，可点「自定义」手动填写模型 ID')
+      } else if (models.includes(current)) {
+        // 已保存的模型就在接口列表中：按列表项选中
+        setModelCustom(false)
+        setCustomModel('')
+      } else if (current.trim().length > 0) {
+        // 已保存的模型不在列表中：按自定义模型保留
+        setModelCustom(true)
+        setCustomModel(current)
+      }
+    } catch (reason) {
+      setAvailableModels([])
+      setModelsError(`获取模型列表失败：${formatAppError(reason)}`)
+    } finally {
+      setModelsLoading(false)
+    }
+  }
+
+  /** 保存/测试连接时实际使用的模型 ID */
+  const effectiveModel = (): string => {
+    if (modelCustom && customModel.trim().length > 0) {
+      return customModel.trim()
+    }
+    return aiModel.trim().length > 0 ? aiModel.trim() : DEFAULT_AI_MODEL
+  }
+
+  const refreshTokenUsage = async (): Promise<void> => {
+    try {
+      const rows = await aiTokenUsage(chartStartDate().getTime())
+      setTokenDays(buildTokenDays(rows))
+    } catch {
+      // 统计加载失败时保留当前柱状图
+    }
+  }
+
+  const tokenWeekTotal = (): number =>
+    tokenDays.reduce((sum, item) => sum + item.totalTokens, 0)
+
+  const tokenBarHeight = (value: number): number => {
+    const max = tokenDays.reduce((top, item) => Math.max(top, item.totalTokens), 0)
+    if (max <= 0 || value <= 0) {
+      return 3
+    }
+    const height = Math.round((value / max) * 54)
+    return height < 4 ? 4 : height
+  }
+
   useEffect(() => {
     let alive = true
     void getAppInfo().then((info) => {
@@ -102,6 +234,9 @@ export function SettingsPage() {
           setAiBaseUrl(value.baseUrl)
           setAiModel(value.model)
           setAiCustomPrompt(value.customPrompt)
+          if (value.hasKey) {
+            void loadModels(value.model)
+          }
         }
       })
       .catch((reason) => {
@@ -109,6 +244,22 @@ export function SettingsPage() {
           showToast(formatAppError(reason), 'error')
         }
       })
+    void aiTokenUsage(chartStartDate().getTime())
+      .then((rows) => {
+        if (alive) {
+          setTokenDays(buildTokenDays(rows))
+        }
+      })
+      .catch(() => undefined)
+    void aiLastResult()
+      .then((last) => {
+        if (alive && last) {
+          setUsageTotal(last.totalTokens)
+          setUsagePrompt(last.promptTokens)
+          setUsageCompletion(last.completionTokens)
+        }
+      })
+      .catch(() => undefined)
     void playerEqGet()
       .then((value) => {
         if (alive) {
@@ -182,7 +333,9 @@ export function SettingsPage() {
   const saveAiConfig = async (): Promise<void> => {
     setAiSaving(true)
     try {
-      let next = await aiSettingsUpdate(aiBaseUrl, aiModel, aiCustomPrompt)
+      const model = effectiveModel()
+      setAiModel(model)
+      let next = await aiSettingsUpdate(aiBaseUrl, model, aiCustomPrompt)
       if (aiKey.trim().length > 0) {
         next = await aiSetApiKey(aiKey.trim())
         setAiKey('')
@@ -190,6 +343,9 @@ export function SettingsPage() {
       setAiConfig(next)
       showToast('AI 配置已保存')
       void refreshTasteTags()
+      if (next.hasKey && availableModels.length === 0) {
+        void loadModels(model)
+      }
     } catch (reason) {
       showToast(formatAppError(reason), 'error')
     } finally {
@@ -200,6 +356,8 @@ export function SettingsPage() {
   const testAi = async (): Promise<void> => {
     setAiTesting(true)
     try {
+      const model = effectiveModel()
+      setAiModel(model)
       if (aiKey.trim().length > 0) {
         const next = await aiSetApiKey(aiKey.trim())
         setAiConfig(next)
@@ -208,6 +366,7 @@ export function SettingsPage() {
       const message = await aiTestConnection()
       showToast(message)
       void refreshTasteTags()
+      void refreshTokenUsage()
     } catch (reason) {
       showToast(formatAppError(reason), 'error')
     } finally {
@@ -219,6 +378,8 @@ export function SettingsPage() {
     try {
       const next = await aiClearApiKey()
       setAiConfig(next)
+      setAvailableModels([])
+      setModelsError('')
       showToast('已清除 API Key')
     } catch (reason) {
       showToast(formatAppError(reason), 'error')
@@ -574,7 +735,7 @@ export function SettingsPage() {
           <div className="setting-row">
             <div className="setting-row-label">
               <strong>DeepSeek API Key</strong>
-              <span>Key 只保存在本机系统密钥环，不进入前端页面</span>
+              <span>{aiConfig?.hasKey ? '已保存 Key' : '尚未配置 Key'}</span>
             </div>
             <span className="chip">{aiConfig?.hasKey ? '已配置' : '未配置'}</span>
           </div>
@@ -602,15 +763,65 @@ export function SettingsPage() {
                 onChange={(event) => setAiBaseUrl(event.target.value)}
               />
             </label>
-            <label className="ai-settings-field">
-              <span>模型</span>
-              <input
-                className="input"
-                value={aiModel}
-                placeholder="deepseek-flash"
-                onChange={(event) => setAiModel(event.target.value)}
-              />
-            </label>
+            <div className="ai-settings-field">
+              <div className="ai-model-head">
+                <span>模型</span>
+                <button
+                  type="button"
+                  className="ai-model-refresh"
+                  disabled={modelsLoading || !aiConfig?.hasKey}
+                  onClick={() => void loadModels()}
+                >
+                  {modelsLoading ? '获取中…' : '刷新模型列表'}
+                </button>
+              </div>
+              <div className="ai-model-chips">
+                {availableModels.length > 0 ? (
+                  availableModels.map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={
+                        !modelCustom && aiModel === id
+                          ? 'ai-model-chip active'
+                          : 'ai-model-chip'
+                      }
+                      onClick={() => {
+                        setModelCustom(false)
+                        setAiModel(id)
+                      }}
+                    >
+                      {id}
+                    </button>
+                  ))
+                ) : aiModel ? (
+                  // 列表还没拉到（未配置 Key / 请求失败）时至少显示已保存的模型
+                  <button
+                    type="button"
+                    className={!modelCustom ? 'ai-model-chip active' : 'ai-model-chip'}
+                    onClick={() => setModelCustom(false)}
+                  >
+                    {aiModel}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={modelCustom ? 'ai-model-chip active' : 'ai-model-chip'}
+                  onClick={() => setModelCustom(true)}
+                >
+                  自定义
+                </button>
+              </div>
+              {modelsError ? <div className="ai-model-error">{modelsError}</div> : null}
+              {modelCustom ? (
+                <input
+                  className="input"
+                  value={customModel}
+                  placeholder="输入模型 ID"
+                  onChange={(event) => setCustomModel(event.target.value)}
+                />
+              ) : null}
+            </div>
             <label className="ai-settings-field">
               <span>自定义偏好（可选）</span>
               <textarea
@@ -650,9 +861,48 @@ export function SettingsPage() {
                 清除 Key
               </button>
             </div>
-            <p className="ai-settings-hint">
-              未配置 Key 或网络异常时，AI 推荐会自动使用本机规则；音频文件不会上传。
-            </p>
+            <div className="token-chart">
+              <div className="token-chart-head">
+                <span>近 7 天 Token 消耗</span>
+                <span>共 {tokenWeekTotal()}</span>
+              </div>
+              <div className="token-chart-bars">
+                {tokenDays.map((item, index) => (
+                  <div className="token-chart-col" key={item.day}>
+                    <span className="token-chart-count">
+                      {tokenCountLabel(item.totalTokens)}
+                    </span>
+                    <div
+                      className={
+                        index === tokenDays.length - 1
+                          ? 'token-chart-bar today'
+                          : 'token-chart-bar'
+                      }
+                      style={{ height: tokenBarHeight(item.totalTokens) }}
+                      title={`${item.day}：${item.totalTokens} tokens`}
+                    />
+                    <span
+                      className={
+                        index === tokenDays.length - 1
+                          ? 'token-chart-day today'
+                          : 'token-chart-day'
+                      }
+                    >
+                      {tokenDayLabel(item.day, index)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {tokenWeekTotal() === 0 ? (
+                <div className="ai-settings-hint">暂无消耗记录</div>
+              ) : null}
+            </div>
+            {usageTotal > 0 ? (
+              <p className="ai-settings-hint">
+                上次推荐消耗：总 {usageTotal}（输入 {usagePrompt} / 输出 {usageCompletion}）
+              </p>
+            ) : null}
+            <p className="ai-settings-hint">推荐时仅上传曲库文字信息，不会上传音频文件</p>
           </div>
         </section>
 

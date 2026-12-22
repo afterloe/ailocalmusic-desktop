@@ -390,6 +390,124 @@
   line-height: 1.6;
 }
 
+.ai-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-model-refresh {
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ai-model-refresh:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
+}
+
+.ai-model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-model-chip {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-body);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ai-model-chip.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 500;
+}
+
+.ai-model-error {
+  color: var(--danger);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.token-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle-2);
+}
+
+.token-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.token-chart-head span:last-child {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.token-chart-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 92px;
+}
+
+.token-chart-col {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  height: 100%;
+}
+
+.token-chart-count {
+  color: var(--text-tertiary);
+  font-size: 9px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.token-chart-bar {
+  width: 68%;
+  border-radius: 4px;
+  background: var(--accent-tint);
+}
+
+.token-chart-bar.today {
+  background: var(--accent);
+}
+
+.token-chart-day {
+  color: var(--text-tertiary);
+  font-size: 9px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.token-chart-day.today {
+  color: var(--accent);
+}
+
 @keyframes ai-pulse {
   0%,
   100% {

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import type { PlaylistDto } from '../../api/types'
 import { dialogPortal } from '../ui/DialogPortal'
 
@@ -40,6 +41,17 @@ export function AiPersonalizeDialog({
     })
   }
 
+  const confirm = (): void => {
+    onConfirm(normalizedCount, themeText.trim(), [...selected])
+  }
+
+  const handleEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      confirm()
+    }
+  }
+
   return dialogPortal(
     <div className="dialog-backdrop" onClick={onCancel}>
       <div
@@ -47,9 +59,6 @@ export function AiPersonalizeDialog({
         onClick={(event) => event.stopPropagation()}
       >
         <h2 className="dialog-title">个性化推荐</h2>
-        <p className="dialog-copy">
-          控制推荐数量、主题；默认会排除上次推荐过的歌曲，保证每次都有新鲜感。
-        </p>
 
         <label className="ai-field">
           <span>推荐数量</span>
@@ -60,6 +69,7 @@ export function AiPersonalizeDialog({
             max={100}
             value={countText}
             onChange={(event) => setCountText(event.target.value)}
+            onKeyDown={handleEnter}
           />
         </label>
 
@@ -68,8 +78,9 @@ export function AiPersonalizeDialog({
           <input
             className="input"
             value={themeText}
-            placeholder="留空则综合推荐，如「适合跑步的高燃歌曲」"
+            placeholder="留空为综合推荐，如：适合跑步的歌"
             onChange={(event) => setThemeText(event.target.value)}
+            onKeyDown={handleEnter}
           />
         </label>
 
@@ -98,14 +109,8 @@ export function AiPersonalizeDialog({
           <button type="button" className="btn btn-ghost" onClick={onCancel}>
             取消
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() =>
-              onConfirm(normalizedCount, themeText.trim(), [...selected])
-            }
-          >
-            保存设置
+          <button type="button" className="btn btn-primary" onClick={confirm}>
+            确定
           </button>
         </div>
       </div>

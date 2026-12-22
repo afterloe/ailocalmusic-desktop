@@ -10,6 +10,7 @@ import {
 } from '../api/ipc'
 import type {
   AiEvent,
+  AiOptions,
   AiRecommendationResult,
   AiSettingsView,
   PlaylistDto,
@@ -82,7 +83,7 @@ export function RecommendPage() {
     )
   }
 
-  const generate = async (): Promise<void> => {
+  const generate = async (opts: AiOptions = options): Promise<void> => {
     if (loading) {
       return
     }
@@ -108,11 +109,21 @@ export function RecommendPage() {
       }
     }
     try {
-      const nextResult = await aiGenerate(options, handleEvent)
+      const nextResult = await aiGenerate(opts, handleEvent)
       setResult(nextResult)
       setStatus(nextResult.fromLocal ? '本机推荐已完成' : 'DeepSeek 推荐已完成')
       if (nextResult.items.length > 0) {
         playItems(nextResult.items, 0)
+      }
+      // 个性化推荐完成后清空个性化选项，下一次回到综合推荐
+      if (
+        opts.theme.trim().length > 0 ||
+        opts.excludePlaylistIds.length > 0 ||
+        opts.count !== 30
+      ) {
+        setCount(30)
+        setTheme('')
+        setExcludeIds([])
       }
     } catch (reason) {
       setError(formatAppError(reason))
@@ -181,10 +192,7 @@ export function RecommendPage() {
         </div>
         <div className="recommend-copy">
           <h2>让 AI 从你的曲库里挑歌</h2>
-          <p>
-            自动剔除近 7 天听过的歌后交给 DeepSeek，按主题、数量和排除歌单生成推荐；
-            首包超时或流式中断时自动使用本机推荐。
-          </p>
+          <p>从你的曲库里挑歌，可设置主题、数量和要排除的歌单。</p>
           <div className="recommend-tags">
             <span className="chip">{count} 首</span>
             <span className="chip">{theme.trim() || '综合推荐'}</span>
@@ -327,7 +335,7 @@ export function RecommendPage() {
           <EmptyState
             icon="sparkle"
             title="还没有推荐结果"
-            description="点击「生成推荐」让 DeepSeek 从近 7 天未听过的本地曲库挑选，或导入其他大模型生成的歌单。"
+            description="点击「生成推荐」开始"
           >
             <button
               type="button"
@@ -354,7 +362,17 @@ export function RecommendPage() {
             setTheme(nextTheme)
             setExcludeIds(nextExcludes)
             setShowPersonalize(false)
-            showToast('个性化设置已保存')
+            if (loading) {
+              showToast('个性化设置已保存，当前推荐生成中')
+              return
+            }
+            // 个性化确认后直接按新条件生成推荐，不用再手动点一次「生成推荐」
+            showToast('个性化设置已保存，开始生成推荐')
+            void generate({
+              count: nextCount,
+              theme: nextTheme,
+              excludePlaylistIds: nextExcludes,
+            })
           }}
         />
       ) : null}

@@ -23,6 +23,7 @@ import type {
   ScanSummary,
   SongDto,
   SongSort,
+  TokenUsageDay,
   TxtImportEvent,
   TxtImportSummary,
   UpdateCheckDto,
@@ -417,6 +418,20 @@ export async function aiTestConnection(): Promise<string> {
     return '仅桌面版可用'
   }
   return invoke<string>('ai_test_connection')
+}
+
+export async function aiListModels(): Promise<string[]> {
+  if (!isTauri) {
+    return []
+  }
+  return invoke<string[]>('ai_list_models')
+}
+
+export async function aiTokenUsage(sinceMs: number): Promise<TokenUsageDay[]> {
+  if (!isTauri) {
+    return []
+  }
+  return invoke<TokenUsageDay[]>('ai_token_usage', { sinceMs })
 }
 
 export async function aiGenerate(

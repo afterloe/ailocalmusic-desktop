@@ -2,6 +2,7 @@ use crate::ai::{
     self, AiEvent, AiLibraryExport, AiOptions, AiRecommendationResult, AiSettingsView,
     AiTasteTagsView,
 };
+use crate::db::TokenUsageRow;
 use crate::error::AppError;
 use crate::state::AppState;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -66,7 +67,33 @@ pub async fn ai_test_connection(state: State<'_, AppState>) -> Result<String, Ap
         .secrets
         .get()
         .ok_or_else(|| AppError::new("ai_config", "请先填写 DeepSeek API Key"))?;
-    ai::client::test_connection(&config.base_url, &config.model, &key).await
+    let outcome = ai::client::test_connection(&config.base_url, &config.model, &key).await?;
+    let _ = state.db.add_token_usage(
+        &config.model,
+        outcome.prompt_tokens,
+        outcome.completion_tokens,
+        outcome.total_tokens,
+    );
+    Ok(outcome.message)
+}
+
+/// 查询接口当前可用的模型列表；未配置 Key 时返回空列表
+#[tauri::command]
+pub async fn ai_list_models(state: State<'_, AppState>) -> Result<Vec<String>, AppError> {
+    let config = state.settings.ai_config();
+    let Some(key) = state.secrets.get().filter(|key| !key.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    ai::client::list_models(&config.base_url, &key).await
+}
+
+/// since_ms 以来（本地日期聚合）的 token 消耗明细，供近 7 天柱状图使用
+#[tauri::command]
+pub fn ai_token_usage(
+    state: State<'_, AppState>,
+    since_ms: i64,
+) -> Result<Vec<TokenUsageRow>, AppError> {
+    state.db.token_usage_since(since_ms)
 }
 
 #[tauri::command]

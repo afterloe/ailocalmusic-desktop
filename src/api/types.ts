@@ -154,6 +154,13 @@ export interface AiTasteTagsView {
   updatedAt: number
 }
 
+export interface TokenUsageDay {
+  day: string
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+}
+
 export interface AiLibraryExport {
   libraryText: string
   prompt: string

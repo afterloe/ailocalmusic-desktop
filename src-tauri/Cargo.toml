@@ -1,6 +1,6 @@
 [package]
 name = "ailocalmusic-desktop"
-version = "1.0.3"
+version = "1.0.5"
 description = "AILocalMusic desktop player"
 authors = ["AILocalMusic"]
 edition = "2024"

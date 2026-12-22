@@ -19,6 +19,15 @@ pub struct LibraryStats {
     pub play_count: i64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageRow {
+    pub day: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct LyricsRecord {
     pub content: String,
@@ -587,6 +596,67 @@ impl Db {
         Ok(ids)
     }
 
+    /// 记录一次模型调用的 token 消耗；接口未返回 usage 时由调用方估算后传入
+    pub fn add_token_usage(
+        &self,
+        model: &str,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+        total_tokens: i64,
+    ) -> Result<(), AppError> {
+        let prompt = prompt_tokens.max(0);
+        let completion = completion_tokens.max(0);
+        let total = if total_tokens > 0 {
+            total_tokens
+        } else {
+            prompt + completion
+        };
+        if total <= 0 {
+            return Ok(());
+        }
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| AppError::db("database lock poisoned"))?;
+        connection.execute(
+            "INSERT INTO token_usage \
+             (model, prompt_tokens, completion_tokens, total_tokens, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![model, prompt, completion, total, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// 按本地日期聚合 since_ms 以来的 token 消耗，顺手清理 30 天前的明细
+    pub fn token_usage_since(&self, since_ms: i64) -> Result<Vec<TokenUsageRow>, AppError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| AppError::db("database lock poisoned"))?;
+        let _ = connection.execute(
+            "DELETE FROM token_usage WHERE created_at < ?1",
+            params![now_ms() - 30 * 86_400_000],
+        );
+        let mut statement = connection.prepare(
+            "SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', 'localtime') AS day, \
+             SUM(prompt_tokens), SUM(completion_tokens), SUM(total_tokens) \
+             FROM token_usage WHERE created_at >= ?1 GROUP BY day ORDER BY day",
+        )?;
+        let rows = statement.query_map(params![since_ms], |row| {
+            Ok(TokenUsageRow {
+                day: row.get(0)?,
+                prompt_tokens: row.get(1)?,
+                completion_tokens: row.get(2)?,
+                total_tokens: row.get(3)?,
+            })
+        })?;
+        let mut usage = Vec::new();
+        for row in rows {
+            usage.push(row?);
+        }
+        Ok(usage)
+    }
+
     pub fn save_recommendation(
         &self,
         payload: &str,
@@ -781,7 +851,22 @@ mod tests {
             .connection()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user version");
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
+    }
+
+    #[test]
+    fn records_and_aggregates_token_usage() {
+        let db = Db::open_in_memory().expect("database");
+        db.add_token_usage("deepseek-flash", 100, 50, 0)
+            .expect("add");
+        db.add_token_usage("deepseek-flash", 10, 5, 20)
+            .expect("add");
+        db.add_token_usage("deepseek-flash", 0, 0, 0).expect("skip");
+        let rows = db.token_usage_since(0).expect("usage");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].prompt_tokens, 110);
+        assert_eq!(rows[0].completion_tokens, 55);
+        assert_eq!(rows[0].total_tokens, 170);
     }
 
     fn insert_song(db: &Db, uri: &str, title: &str, artist: &str) -> i64 {

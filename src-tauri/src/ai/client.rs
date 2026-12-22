@@ -1,6 +1,7 @@
 use super::model::AiEvent;
 use crate::error::AppError;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::time::Duration;
 use tauri::ipc::Channel;
 
@@ -39,6 +40,61 @@ fn chat_url(base_url: &str) -> String {
         base.to_string()
     } else {
         format!("{base}/chat/completions")
+    }
+}
+
+fn models_url(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/chat/completions").unwrap_or(base);
+    format!("{base}/models")
+}
+
+/// 查询接口当前可用的模型列表（GET {baseUrl}/models）。
+/// 模型会持续迭代上线/下线，不在客户端写死；界面直接展示接口返回的模型 ID。
+pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, AppError> {
+    let client = http_client()?;
+    let request = client
+        .get(models_url(base_url))
+        .timeout(Duration::from_secs(15))
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("Accept", "application/json");
+    let response = request
+        .send()
+        .await
+        .map_err(|error| AppError::new("ai_network", format!("获取模型列表失败：{error}")))?;
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(status_error(status, &text));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| AppError::new("ai_parse", format!("解析模型列表失败：{error}")))?;
+    let mut models = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(entries) = value.get("data").and_then(Value::as_array) {
+        for entry in entries {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !id.is_empty() && seen.insert(id.to_string()) {
+                models.push(id.to_string());
+            }
+        }
+    }
+    Ok(models)
+}
+
+fn apply_usage(outcome: &mut RemoteOutcome, usage: &Value) {
+    if let Some(value) = usage.get("prompt_tokens").and_then(Value::as_i64) {
+        outcome.prompt_tokens = value;
+    }
+    if let Some(value) = usage.get("completion_tokens").and_then(Value::as_i64) {
+        outcome.completion_tokens = value;
+    }
+    if let Some(value) = usage.get("total_tokens").and_then(Value::as_i64) {
+        outcome.total_tokens = value;
     }
 }
 
@@ -484,18 +540,7 @@ async fn complete_non_stream(
         ..RemoteOutcome::default()
     };
     if let Some(usage) = value.get("usage") {
-        outcome.prompt_tokens = usage
-            .get("prompt_tokens")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        outcome.completion_tokens = usage
-            .get("completion_tokens")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        outcome.total_tokens = usage
-            .get("total_tokens")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        apply_usage(&mut outcome, usage);
     }
     if !outcome.reasoning.is_empty() {
         let _ = on_event.send(AiEvent::Reasoning {
@@ -591,18 +636,30 @@ async fn complete_quiet_once(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    Ok(RemoteOutcome {
+    let mut outcome = RemoteOutcome {
         content,
         reasoning,
         ..RemoteOutcome::default()
-    })
+    };
+    if let Some(usage) = value.get("usage") {
+        apply_usage(&mut outcome, usage);
+    }
+    Ok(outcome)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TestConnectionOutcome {
+    pub message: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
 }
 
 pub async fn test_connection(
     base_url: &str,
     model: &str,
     api_key: &str,
-) -> Result<String, AppError> {
+) -> Result<TestConnectionOutcome, AppError> {
     let client = http_client()?;
     let body = json!({
         "model": model,
@@ -642,11 +699,21 @@ pub async fn test_connection(
         .unwrap_or("")
         .trim()
         .to_string();
-    if content.is_empty() {
-        Ok("连接成功".to_string())
-    } else {
-        Ok(format!("连接成功：{}", truncate(&content, 80)))
+    let mut usage = RemoteOutcome::default();
+    if let Some(usage_value) = value.get("usage") {
+        apply_usage(&mut usage, usage_value);
     }
+    let message = if content.is_empty() {
+        "连接成功".to_string()
+    } else {
+        format!("连接成功：{}", truncate(&content, 80))
+    };
+    Ok(TestConnectionOutcome {
+        message,
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+    })
 }
 
 fn send_status(channel: &Channel<AiEvent>, message: &str) {

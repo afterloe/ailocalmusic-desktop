@@ -99,6 +99,7 @@ pub fn recommend(
             }
         })
         .collect();
+    let items = super::spread_by_artist(items);
 
     AiRecommendationResult {
         summary: notice.to_string(),
